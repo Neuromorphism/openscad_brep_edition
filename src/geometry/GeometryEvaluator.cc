@@ -23,6 +23,7 @@
 #include "core/RotateExtrudeNode.h"
 #include "core/State.h"
 #include "core/TextNode.h"
+#include "core/CadCutterNode.h"
 #include "core/TransformNode.h"
 #include "core/Tree.h"
 #include "core/enums.h"
@@ -1043,3 +1044,164 @@ Response GeometryEvaluator::visit(State& state, const RoofNode& node)
   return Response::ContinueTraversal;
 }
 #endif
+
+/*!
+   CadCutter operations: geometry-aware transforms that compute the transform
+   dynamically from child geometry properties (bounding box, centroid, etc.).
+
+   Operations:
+     centroid_center - translate so vertex centroid is at origin (optionally per-axis)
+     bbox_center     - translate so bounding box center is at origin (optionally per-axis)
+     center_origin   - same as bbox_center with all axes
+     axis_up         - orient the longest dimension along the specified axis
+     fit_max         - uniform scale so largest dimension equals target size
+ */
+Response GeometryEvaluator::visit(State& state, const CadCutterNode& node)
+{
+  if (state.isPrefix() && isSmartCached(node)) return Response::PruneTraversal;
+  if (state.isPostfix()) {
+    std::shared_ptr<const Geometry> geom;
+    if (!isSmartCached(node)) {
+      ResultObject res = applyToChildren(node, OpenSCADOperator::UNION);
+      if ((geom = res.constptr())) {
+        if (geom->getDimension() == 3) {
+          auto mutableGeom = res.asMutableGeometry();
+          if (mutableGeom) {
+            BoundingBox bbox = mutableGeom->getBoundingBox();
+            Vector3d bboxCenter = (bbox.min() + bbox.max()) / 2.0;
+
+            switch (node.op) {
+            case CadCutterOp::CENTROID_CENTER: {
+              // Compute vertex centroid from PolySet, fall back to bbox center
+              Vector3d centroid = bboxCenter;
+              if (auto *ps = dynamic_cast<PolySet *>(mutableGeom.get())) {
+                if (!ps->vertices.empty()) {
+                  centroid = Vector3d::Zero();
+                  for (const auto& v : ps->vertices) {
+                    centroid += v;
+                  }
+                  centroid /= static_cast<double>(ps->vertices.size());
+                }
+              }
+
+              Vector3d translation = -centroid;
+              // If axis is specified, only zero out that axis
+              if (node.axis == "x") {
+                translation[1] = 0;
+                translation[2] = 0;
+              } else if (node.axis == "y") {
+                translation[0] = 0;
+                translation[2] = 0;
+              } else if (node.axis == "z") {
+                translation[0] = 0;
+                translation[1] = 0;
+              }
+
+              Transform3d t = Transform3d::Identity();
+              t.translate(translation);
+              mutableGeom->transform(t);
+              break;
+            }
+
+            case CadCutterOp::BBOX_CENTER: {
+              Vector3d translation = -bboxCenter;
+              if (node.axis == "x") {
+                translation[1] = 0;
+                translation[2] = 0;
+              } else if (node.axis == "y") {
+                translation[0] = 0;
+                translation[2] = 0;
+              } else if (node.axis == "z") {
+                translation[0] = 0;
+                translation[1] = 0;
+              }
+
+              Transform3d t = Transform3d::Identity();
+              t.translate(translation);
+              mutableGeom->transform(t);
+              break;
+            }
+
+            case CadCutterOp::CENTER_ORIGIN: {
+              Transform3d t = Transform3d::Identity();
+              t.translate(-bboxCenter);
+              mutableGeom->transform(t);
+              break;
+            }
+
+            case CadCutterOp::AXIS_UP: {
+              // Determine which bbox axis is longest, rotate so it aligns with target axis
+              Vector3d dims = bbox.max() - bbox.min();
+              int longestAxis = 0;
+              if (dims[1] > dims[longestAxis]) longestAxis = 1;
+              if (dims[2] > dims[longestAxis]) longestAxis = 2;
+
+              int targetAxis = 2; // default z
+              if (node.axis == "x") targetAxis = 0;
+              else if (node.axis == "y") targetAxis = 1;
+
+              if (longestAxis != targetAxis) {
+                // Build rotation to swap longestAxis -> targetAxis
+                // We use a 90-degree rotation around the appropriate axis
+                Transform3d rot = Transform3d::Identity();
+                Matrix3d m = Matrix3d::Identity();
+
+                if ((longestAxis == 0 && targetAxis == 1) || (longestAxis == 1 && targetAxis == 0)) {
+                  // Rotate 90 degrees around Z
+                  m << 0, -1, 0, 1, 0, 0, 0, 0, 1;
+                } else if ((longestAxis == 0 && targetAxis == 2) || (longestAxis == 2 && targetAxis == 0)) {
+                  // Rotate 90 degrees around Y
+                  m << 0, 0, 1, 0, 1, 0, -1, 0, 0;
+                } else if ((longestAxis == 1 && targetAxis == 2) || (longestAxis == 2 && targetAxis == 1)) {
+                  // Rotate 90 degrees around X
+                  m << 1, 0, 0, 0, 0, -1, 0, 1, 0;
+                }
+
+                rot.rotate(m);
+                mutableGeom->transform(rot);
+              }
+              break;
+            }
+
+            case CadCutterOp::FIT_MAX: {
+              Vector3d dims = bbox.max() - bbox.min();
+              double maxDim = dims.maxCoeff();
+              if (maxDim > 0) {
+                double scaleFactor = node.fit_max_target / maxDim;
+                Transform3d s = Transform3d::Identity();
+                s.scale(Vector3d(scaleFactor, scaleFactor, scaleFactor));
+                mutableGeom->transform(s);
+              }
+              break;
+            }
+            }
+
+            geom = mutableGeom;
+          }
+        } else if (geom->getDimension() == 2) {
+          // For 2D geometry, only bbox_center / center_origin / centroid_center make sense
+          if (node.op == CadCutterOp::CENTROID_CENTER ||
+              node.op == CadCutterOp::BBOX_CENTER ||
+              node.op == CadCutterOp::CENTER_ORIGIN) {
+            auto polygons = std::dynamic_pointer_cast<Polygon2d>(res.asMutableGeometry());
+            if (polygons) {
+              BoundingBox bbox3 = polygons->getBoundingBox();
+              Vector3d center3 = (bbox3.min() + bbox3.max()) / 2.0;
+
+              Transform2d t2;
+              t2.setIdentity();
+              t2.translate(Vector2d(-center3[0], -center3[1]));
+              polygons->transform(t2);
+              geom = polygons;
+            }
+          }
+        }
+      }
+    } else {
+      geom = smartCacheGet(node, state.preferNef());
+    }
+    addToParent(state, node, geom);
+    node.progress_report();
+  }
+  return Response::ContinueTraversal;
+}

@@ -17,6 +17,7 @@
 #include "core/RenderNode.h"
 #include "core/State.h"
 #include "core/TransformNode.h"
+#include "core/CadCutterNode.h"
 #include "core/enums.h"
 #include "core/node.h"
 #include "geometry/Geometry.h"
@@ -293,6 +294,25 @@ Response CSGTreeEvaluator::visit(State& state, const ColorNode& node)
   }
   if (state.isPostfix()) {
     applyToChildren(state, node, OpenSCADOperator::UNION);
+    addToParent(state, node);
+  }
+  return Response::ContinueTraversal;
+}
+
+// CadCutter operations require evaluating child geometry first to compute
+// dynamic transforms (e.g. bounding box center), so we delegate to GeometryEvaluator.
+Response CSGTreeEvaluator::visit(State& state, const CadCutterNode& node)
+{
+  if (state.isPostfix()) {
+    std::shared_ptr<CSGNode> t1;
+    std::shared_ptr<const Geometry> geom;
+    if (this->geomevaluator) {
+      geom = this->geomevaluator->evaluateGeometry(node, false);
+      if (geom) {
+        t1 = evaluateCSGNodeFromGeometry(state, geom, node.modinst, node);
+      }
+    }
+    this->stored_term[node.index()] = t1;
     addToParent(state, node);
   }
   return Response::ContinueTraversal;

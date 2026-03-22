@@ -47,6 +47,7 @@ public:
   Response visit(State& state, const RenderNode& node) override;
   Response visit(State& state, const TextNode& node) override;
   Response visit(State& state, const OffsetNode& node) override;
+  Response visit(State& state, const CadCutterNode& node) override;
 
   [[nodiscard]] const Tree& getTree() const { return this->tree; }
 
