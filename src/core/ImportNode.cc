@@ -67,7 +67,7 @@ static std::shared_ptr<AbstractNode> do_import(const ModuleInstantiation *inst, 
 {
   Parameters parameters = Parameters::parse(
     std::move(arguments), inst->location(), {"file", "layer", "convexity", "origin", "scale"},
-    {"width", "height", "filename", "layername", "center", "dpi", "id"});
+    {"width", "height", "filename", "layername", "center", "dpi", "id", "tolerance", "angular"});
 
   const auto& v = parameters["file"];
   std::string filename;
@@ -97,6 +97,9 @@ static std::shared_ptr<AbstractNode> do_import(const ModuleInstantiation *inst, 
     else if (ext == ".amf") actualtype = ImportType::AMF;
     else if (ext == ".svg") actualtype = ImportType::SVG;
     else if (ext == ".obj") actualtype = ImportType::OBJ;
+    else if (ext == ".step" || ext == ".stp") actualtype = ImportType::STEP;
+    else if (ext == ".iges" || ext == ".igs") actualtype = ImportType::IGES;
+    else if (ext == ".brep") actualtype = ImportType::BREP;
   }
 
   auto node =
@@ -154,6 +157,20 @@ static std::shared_ptr<AbstractNode> do_import(const ModuleInstantiation *inst, 
 
   node->width = parameters.get("width", -1);
   node->height = parameters.get("height", -1);
+
+  // STEP/IGES/BREP tessellation parameters
+  node->tolerance = 0.1;
+  node->angular_deflection = 0.5;
+  const auto& tol = parameters["tolerance"];
+  if (tol.type() == Value::Type::NUMBER) {
+    double val = tol.toDouble();
+    if (val > 0) node->tolerance = val;
+  }
+  const auto& ang = parameters["angular"];
+  if (ang.type() == Value::Type::NUMBER) {
+    double val = ang.toDouble();
+    if (val > 0) node->angular_deflection = val;
+  }
 
   return node;
 }
@@ -233,6 +250,14 @@ std::unique_ptr<const Geometry> ImportNode::createGeometry() const
     g = optionally_center(dd.toPolygon2d(), this->center);
     break;
   }
+  case ImportType::STEP:
+  case ImportType::IGES:
+  case ImportType::BREP: {
+    g = optionally_center(
+      import_step(this->filename, loc, this->tolerance, this->angular_deflection),
+      this->center);
+    break;
+  }
 #ifdef ENABLE_CGAL
   case ImportType::NEF3: {
     auto nef_geom = import_nef3(this->filename, loc);
@@ -283,6 +308,11 @@ std::string ImportNode::toString() const
   stream << ", origin = [" << std::dec << this->origin_x << ", " << this->origin_y << "]";
   if (this->type == ImportType::SVG) {
     stream << ", dpi = " << this->dpi;
+  }
+  if (this->type == ImportType::STEP || this->type == ImportType::IGES ||
+      this->type == ImportType::BREP) {
+    stream << ", tolerance = " << this->tolerance
+           << ", angular = " << this->angular_deflection;
   }
   stream << ", scale = " << this->scale << ", center = " << (this->center ? "true" : "false")
          << ", convexity = " << this->convexity << ", " << this->discretizer

@@ -19,6 +19,9 @@ enum class ImportType {
   DXF,
   NEF3,
   OBJ,
+  STEP,
+  IGES,
+  BREP,
 };
 
 class ImportNode : public LeafNode
@@ -44,5 +47,7 @@ public:
   CurveDiscretizer discretizer;
   double origin_x, origin_y, scale;
   double width, height;
+  double tolerance;      // tessellation tolerance for STEP/IGES/BREP (default 0.1)
+  double angular_deflection;  // angular deflection for STEP/IGES/BREP (default 0.5)
   std::unique_ptr<const class Geometry> createGeometry() const override;
 };
